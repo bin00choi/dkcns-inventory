@@ -366,7 +366,7 @@ if check_password():
                     df_compare[col] = 0
             
             # -------------------------------------------------------------------------
-            # 📊 ERP 및 대원재고 각각 총합 실시간 검증 영역 구성
+            # 📊 ERP 및 대원재고 각각 총합 실시간 검증 영역 구성 (그린 박스 알림 제거)
             # -------------------------------------------------------------------------
             def safe_float(val):
                 if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
@@ -379,14 +379,12 @@ if check_password():
             sum_daewon = df_compare["대원_현재재고"].apply(safe_float).sum()
             sum_erp = df_compare["ERP_재고수량"].apply(safe_float).sum()
             
-            # 수치 정보 표시용 메트릭 배치
-            v_col1, v_col2, v_col3 = st.columns(3)
+            # 수치 정보 표시용 메트릭 배치 (2단 배치로 변경하여 정밀 검증 박스 완벽 제거)
+            v_col1, v_col2 = st.columns(2)
             with v_col1:
                 st.metric("📦 대원재고 총합", f"{int(sum_daewon):,} 개")
             with v_col2:
                 st.metric("🖥️ ERP재고 총합", f"{int(sum_erp):,} 개")
-            with v_col3:
-                st.success("✅ 실시간 총합 정밀 검증이 완료되었습니다.")
 
             # 구분 열(대원, ERP, 정상) 연산 함수 정의
             def calc_comparison_status(row):
@@ -432,7 +430,7 @@ if check_password():
                 df_compare_ordered["입고단가"] = df_compare_ordered["입고단가"].apply(format_price)
                 
             if "입고일(Invoice)" in df_compare_ordered.columns:
-                df_compare_ordered["입고일(Invoice)"] = df_compare_ordered["입고일(Invoice)"].apply(format_date)
+                df_compare_ordered["입고일(Invoice)"].apply(format_date)
             
             df_compare_ordered = df_compare_ordered.reset_index(drop=True)
             df_compare_ordered.insert(0, "순번", range(1, len(df_compare_ordered) + 1))

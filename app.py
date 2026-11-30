@@ -2,17 +2,16 @@ import streamlit as st
 import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
+# import google.generativeai as genai
 from datetime import datetime
 import pytz
 import requests
 import json
-import re
-import io  # 엑셀 바이너리 버퍼용
 
 # Page 기본 설정
 st.set_page_config(page_title="재고 조회", layout="wide")
 
-# CSS 스타일 적용 (모바일 최적화 및 레이아웃 가독성 강화)
+# CSS 스타일 적용 (모바일 1라인 강제 유지, 우측 상단 기본 'Running...' 숨김, 스크롤바 가시성 증대)
 st.markdown("""
 <style>
 /* 1. 우측 상단 Running... 기본 위젯만 깔끔하게 숨김 */
@@ -22,6 +21,7 @@ st.markdown("""
     width: 0px !important;
     overflow: hidden;
 }
+
 /* 2. 가로, 세로 스크롤바 선명하게 강화 */
 ::-webkit-scrollbar {
     width: 12px !important;
@@ -40,40 +40,20 @@ st.markdown("""
     background: #f1f1f1 !important;
 }
 
-/* 3. 모바일(640px 이하) 전용 반응형 레이아웃 및 폰트 축소 */
+/* 3. 모바일 화면에서 대/중/소분류 다중 필터 한 줄 강제 배치 */
 @media (max-width: 640px) {
-    .block-container {
-        padding-top: 1.8rem !important;
-        padding-bottom: 1.2rem !important;
-        padding-left: 0.6rem !important;
-        padding-right: 0.6rem !important;
-    }
-    
-    .mobile-title h1 {
-        font-size: 2.0rem !important;
-    }
-    .mobile-title span {
-        font-size: 14px !important;
-        margin-left: 8px !important;
-    }
-    
     div[data-testid="stHorizontalBlock"] {
         flex-direction: row !important;
         flex-wrap: nowrap !important;
-        gap: 4px !important;
+        gap: 6px !important;
     }
     div[data-testid="stHorizontalBlock"] > div {
         min-width: 0 !important;
         flex: 1 1 0% !important;
     }
+    /* 셀렉트박스 폰트 및 패딩 최적화 */
     div[data-baseweb="select"] {
         font-size: 11px !important;
-        padding: 1px !important;
-    }
-    
-    .stTextInput {
-        margin-top: 15px !important;
-        margin-bottom: 15px !important;
     }
 }
 </style>
@@ -86,9 +66,10 @@ def check_password():
     kst = pytz.timezone('Asia/Seoul')
     correct_password = datetime.now(kst).strftime('%Y%m%d')
     
+    # 패스워드가 이미 맞게 통과된 상태라면 로그인창을 건너뜀
     if st.session_state.get("password_correct", False):
         return True
-        
+
     def password_entered():
         user_input = st.session_state.get("password_input", "")
         if user_input == correct_password:
@@ -97,8 +78,8 @@ def check_password():
                 del st.session_state["password_input"]
         else:
             st.session_state["password_correct"] = False
-            
-    st.markdown("<div style='margin-top: 20px;'>### 🔑 패스워드 입력</div>", unsafe_allow_html=True)
+
+    st.markdown("### 🔑 패스워드 입력")
     st.text_input(
         "비밀번호를 입력하세요",
         type="password",
@@ -110,6 +91,7 @@ def check_password():
         if not st.session_state["password_correct"]:
             st.error("비밀번호가 올바르지 않습니다. 관리자에게 문의해 주세요.")
         else:
+            # 패스워드가 올바를 경우 즉시 화면을 갱신하여 메인 앱 로딩으로 진입시킴
             st.rerun()
             
     return False
@@ -138,104 +120,54 @@ if check_password():
         
         spreadsheet = client.open("dkcns_inventory")
         
+        # 구글시트 실제 최종 변경일시 획득
         sheet_updated_raw = "알 수 없음"
         try:
             sheet_updated_raw = spreadsheet.updated
         except Exception:
             pass
             
-        def safe_get_dataframe(worksheet):
-            all_values = worksheet.get_all_values()
-            if not all_values:
-                return pd.DataFrame()
-            
-            headers = [str(h).strip() for h in all_values[0]]
-            data_rows = all_values[1:]
-            
-            df = pd.DataFrame(data_rows)
-            
-            if len(headers) < df.shape[1]:
-                headers += [""] * (df.shape[1] - len(headers))
-            elif len(headers) > df.shape[1]:
-                headers = headers[:df.shape[1]]
-                
-            df.columns = headers
-            df = df.loc[:, df.columns.astype(str).str.strip() != '']
-            df = df.loc[:, ~df.columns.astype(str).str.contains('^Unnamed:')]
-            
-            for col in df.columns:
-                try:
-                    df[col] = pd.to_numeric(df[col], errors='raise')
-                except Exception:
-                    pass
-                
-            return df
-            
-        # 1. 실시간재고현황 로드
         sheet_realtime = spreadsheet.worksheet("실시간재고현황")
-        df_inv = safe_get_dataframe(sheet_realtime)
+        data_realtime = sheet_realtime.get_all_records()
+        df_inv = pd.DataFrame(data_realtime)
         
-        # 2. 재고검증요약 로드
         sheet_summary = spreadsheet.worksheet("재고검증요약")
-        df_sum = safe_get_dataframe(sheet_summary)
+        data_summary = sheet_summary.get_all_records()
+        df_sum = pd.DataFrame(data_summary)
         
-        # 3. 예약 시트 데이터 로드
-        df_reserve = pd.DataFrame()
-        try:
-            sheet_reserve = spreadsheet.worksheet("예약")
-            df_reserve = safe_get_dataframe(sheet_reserve)
-        except Exception:
-            pass
-        
-        # 4. 업데이트 탭 연동
-        update_datetime_val = "알 수 없음"
-        try:
-            sheet_update = spreadsheet.worksheet("업데이트")
-            update_data = sheet_update.get_all_values()
-            if len(update_data) > 0 and len(update_data[0]) > 1:
-                update_datetime_val = str(update_data[0][1]).strip()
-        except Exception:
-            try:
-                update_datetime_val = spreadsheet.updated
-            except Exception:
-                pass
-        
-        return df_inv, df_sum, df_reserve, update_datetime_val
+        return df_inv, df_sum, sheet_updated_raw
 
     # -------------------------------------------------------------------------
     # 🛠️ 데이터 로드 및 초기 정제
     # -------------------------------------------------------------------------
     df_inventory = pd.DataFrame()
     df_summary = pd.DataFrame()
-    df_reserve_raw = pd.DataFrame()
-    update_datetime_raw = ""
+    sheet_updated_time = ""
     data_loaded = False
     
+    # 플레이스홀더를 사용해 로딩 안내문을 임시 생성
     status_holder = st.empty()
     status_holder.info("🔑 인증이 완료되었습니다. 데이터를 불러오는 중입니다...")
     
     try:
-        df_inventory, df_summary, df_reserve_raw, update_datetime_raw = load_cloud_sheet_data()
+        df_inventory, df_summary, sheet_updated_time = load_cloud_sheet_data()
         data_loaded = True
+        # 데이터가 성공적으로 정상 로드 완료되면 로딩 메시지를 완벽하게 비웁니다
         status_holder.empty()
     except Exception as general_err:
         status_holder.empty()
         st.error(f"❌ 데이터 로드 중 예상치 못한 치명적 에러가 발생했습니다: {general_err}")
 
+    # 데이터가 정상 로드되었을 때만 후속 로직 진행
     if data_loaded:
         # 구글시트 업데이트 시간 KST 포맷팅
         try:
-            parsed_time = pd.to_datetime(update_datetime_raw)
-            if parsed_time.tzinfo is None:
-                parsed_time = pytz.timezone('Asia/Seoul').localize(parsed_time)
-            else:
-                parsed_time = parsed_time.tz_convert('Asia/Seoul')
+            parsed_time = pd.to_datetime(sheet_updated_time).tz_convert('Asia/Seoul')
             update_datetime = parsed_time.strftime('%Y-%m-%d %H:%M:%S KST')
         except Exception:
-            update_datetime = str(update_datetime_raw)
-            if not update_datetime.endswith("KST") and update_datetime != "알 수 없음":
-                update_datetime = f"{update_datetime} KST"
-        
+            kst_tz = pytz.timezone('Asia/Seoul')
+            update_datetime = datetime.now(kst_tz).strftime('%Y-%m-%d %H:%M:%S KST')
+
         # ERP 미등록 및 WBS 미기안 항목 빈칸("") 치환
         unregistered_keywords = ["nan", "None", "-", "미등록", "ERP미등록", "ERP 미등록", "미기안", "WBS미기안", "WBS 미기안"]
         
@@ -262,7 +194,7 @@ if check_password():
             
         df_inventory["_sort_weight"] = df_inventory.apply(get_sort_weight, axis=1)
         
-        # 대/중/소분류 보조 정렬키 생성
+        # 대/중/소분류 빈칸도 정상 항목 내에서는 아래로 가도록 보조 정렬키 생성
         df_inventory["_cat1"] = df_inventory["대분류"].apply(lambda x: "ㅎㅎㅎ" if x == "" else x)
         df_inventory["_cat2"] = df_inventory["중분류"].apply(lambda x: "ㅎㅎㅎ" if x == "" else x)
         df_inventory["_cat3"] = df_inventory["소분류"].apply(lambda x: "ㅎㅎㅎ" if x == "" else x)
@@ -271,11 +203,10 @@ if check_password():
             ascending=[True, True, True, True]
         ).drop(columns=["_sort_weight", "_cat1", "_cat2", "_cat3"]).reset_index(drop=True)
 
-        # 컬럼명 유연 매칭
+        # -------------------------------------------------------------------------
+        # 📋 컬럼명 유연 매칭 및 "입고일(Invoice)" 동적 이름 지정
+        # -------------------------------------------------------------------------
         target_mappings = {
-            "대분류": ["대분류"],
-            "중분류": ["중분류"],
-            "소분류": ["소분류"],
             "대원_업체상품코드": ["대원_업체상품코드"],
             "대원_상품명": ["대원_상품명"],
             "대원_현재재고": ["대원_현재재고", "대원_실재고수량"],
@@ -285,9 +216,10 @@ if check_password():
             "거래처명": ["거래처명", "ERP_거래처명"],
             "ERP_재고수량": ["ERP_재고수량", "창고_실재고수량"],
             "입고단가": ["입고단가", "공급가액"],
-            "입고일": ["입고일(Invoice)", "입고일"],
-            "보유개월수": ["보유\n\n개월수", "보유\n개월수", "보유개월수", "보유 개월수"]
+            "입고일(Invoice)": ["입고일(Invoice)", "입고일"],
+            "보유개월수": ["보유개월수"]
         }
+
         rename_dict = {}
         for target_name, alternatives in target_mappings.items():
             for alt in alternatives:
@@ -297,51 +229,21 @@ if check_password():
         
         df_inventory = df_inventory.rename(columns=rename_dict)
 
-        # 예약재고 반영 및 가용재고 차감
-        df_inventory["예약재고"] = 0
-        
-        if df_reserve_raw is not None and not df_reserve_raw.empty:
-            col_reserve_item = None
-            col_reserve_qty = None
-            for col in df_reserve_raw.columns:
-                if "품목" in col or "품명" in col:
-                    col_reserve_item = col
-                if "수량" in col or "재고" in col:
-                    col_reserve_qty = col
-            
-            if col_reserve_item and col_reserve_qty:
-                df_reserve_raw[col_reserve_qty] = pd.to_numeric(df_reserve_raw[col_reserve_qty], errors='coerce').fillna(0).astype(int)
-                reserve_summary = df_reserve_raw.groupby(col_reserve_item)[col_reserve_qty].sum().to_dict()
-                
-                for idx, row in df_inventory.iterrows():
-                    erp_item_name = str(row.get("ERP_품명", "")).strip()
-                    if erp_item_name in reserve_summary:
-                        res_qty = int(reserve_summary[erp_item_name])
-                        df_inventory.at[idx, "예약재고"] = res_qty
-                        
-                        curr_avail = int(pd.to_numeric(row.get("대원_가용재고", 0), errors="coerce"))
-                        df_inventory.at[idx, "대원_가용재고"] = max(0, curr_avail - res_qty)
-
         # -------------------------------------------------------------------------
         # 🖥️ 메인 UI 화면 구성
         # -------------------------------------------------------------------------
-        st.markdown("""
-            <div class="mobile-title" style="display: flex; align-items: baseline; margin-top: 10px; margin-bottom: 2px;">
-                <h1 style="margin: 0; display: inline-block; font-size: 2.3rem; font-weight: bold; color: #111111;">🔍 재고 조회</h1>
-                <span style="font-size: 15px; color: #888888; margin-left: 12px; font-weight: normal;">by CHOI</span>
-            </div>
-        """, unsafe_allow_html=True)
+        st.title("🔍 재고 조회")
+        st.caption(f"마지막 업데이트: {update_datetime}")
+        st.markdown("---")
         
-        st.markdown(f"<p style='margin: 0 0 10px 0; font-size: 14px; color: #666;'>마지막 업데이트: {update_datetime}</p>", unsafe_allow_html=True)
-        st.markdown("<hr style='margin: 4px 0 14px 0; border: none; border-top: 1px solid #e0e0e0;'>", unsafe_allow_html=True)
-        
-        tab1, tab2 = st.tabs(["📋 실시간 재고 리스트", "💬 AI 챗봇에게 물어보기"])
+        # '대원, ERP 비교' 탭 메뉴 추가
+        tab1, tab2 = st.tabs(["📋 실시간 재고 리스트", "🔄 대원, ERP 비교"])
         
         with tab1:
-            # 1. 통합 검색창
+            # 1. 원래 존재하던 통합 검색창 복구
             search_query = st.text_input("🔍 품목명 / 코드 등 검색", "", placeholder="원하시는 검색어를 입력하시면 목록이 필터링됩니다.")
             
-            # 2. 대분류 / 중분류 / 소분류 필터
+            # 2. 대분류 / 중분류 / 소분류 필터 가로 배치 (모바일 1라인 강제 유지 CSS가 적용됨)
             f_col1, f_col2, f_col3 = st.columns(3)
             
             with f_col1:
@@ -377,28 +279,35 @@ if check_password():
                 actual_cat3 = ["" if x == "미분류(빈칸)" else x for x in sel_cat3]
                 df_filtered = df_filtered[df_filtered["소분류"].isin(actual_cat3)]
                 
-            # 3. 통합 검색창 필터링
+            # 3. 통합 검색창 입력 시 전체 컬럼 대상 필터링 수행
             if search_query.strip():
                 search_mask = pd.Series(False, index=df_filtered.index)
                 for col in df_filtered.columns:
                     search_mask = search_mask | df_filtered[col].astype(str).str.contains(search_query.strip(), case=False, na=False)
                 df_filtered = df_filtered[search_mask]
 
-            # 4. 순번 및 16개 핵심 컬럼만 표시
+            # 4. 순번 넘버링 추가 및 요청된 11개 핵심 컬럼 고정 순서 정렬
             fixed_columns = [
-                "대분류", "중분류", "소분류", 
-                "대원_업체상품코드", "대원_상품명", "대원_현재재고", "대원_가용재고", "예약재고", 
+                "대원_업체상품코드", "대원_상품명", "대원_현재재고", "대원_가용재고", 
                 "ERP_품명", "적요(규격)", "거래처명", "ERP_재고수량", 
-                "입고단가", "입고일", "보유개월수"
+                "입고단가", "입고일(Invoice)", "보유개월수"
             ]
             
+            # 실제 존재 컬럼 및 부재 시 보완
             for col in fixed_columns:
                 if col not in df_filtered.columns:
                     df_filtered[col] = ""
-                    
-            df_ordered = df_filtered[fixed_columns].copy()
             
-            # 포맷팅
+            # 나머지 추가 컬럼 필터링
+            remaining_cols = [col for col in df_filtered.columns if col not in fixed_columns]
+            
+            # 최종 정렬 컬럼 세트 생성
+            df_ordered = df_filtered[fixed_columns + remaining_cols].copy()
+            
+            # -------------------------------------------------------------------------
+            # 💲 데이터 정밀 포맷팅 (입고단가 콤마 추가, 입고일(Invoice) yyyy-mm-dd 강제)
+            # -------------------------------------------------------------------------
+            # 입고단가 콤마(,) 포맷팅 함수
             def format_price(val):
                 if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
                     return ""
@@ -408,53 +317,213 @@ if check_password():
                 except ValueError:
                     return val
 
+            # 입고일 YYYY-MM-DD 형식 포맷팅 함수
             def format_date(val):
                 if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
                     return ""
-                val_str = str(val).strip()
-                clean_digits = re.sub(r"[^0-9]", "", val_str)
-                if len(clean_digits) == 8:
-                    return f"{clean_digits[0:4]}-{clean_digits[4:6]}-{clean_digits[6:8]}"
-                elif len(clean_digits) == 6:
-                    return f"20{clean_digits[0:2]}-{clean_digits[2:4]}-{clean_digits[4:6]}"
                 try:
-                    dt_parsed = pd.to_datetime(val_str)
+                    dt_parsed = pd.to_datetime(val)
                     return dt_parsed.strftime('%Y-%m-%d')
                 except Exception:
-                    return val_str.split(" ")[0].strip()
+                    return str(val).split(" ")[0].strip()
 
             df_ordered["입고단가"] = df_ordered["입고단가"].apply(format_price)
-            df_ordered["입고일"] = df_ordered["입고일"].apply(format_date)
+            df_ordered["입고일(Invoice)"] = df_ordered["입고일(Invoice)"].apply(format_date)
             
+            # '순번' 컬럼을 가장 맨 앞에 생성 및 삽입
             df_ordered = df_ordered.reset_index(drop=True)
             df_ordered.insert(0, "순번", range(1, len(df_ordered) + 1))
             
-            # -----------------------------------------------------------------
-            # 📥 [신규 기능] 엑셀(.xlsx) 파일 생성 함수 및 다운로드 버튼
-            # -----------------------------------------------------------------
-            def convert_df_to_excel(df_to_export):
-                output = io.BytesIO()
-                with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                    df_to_export.to_excel(writer, index=False, sheet_name='실시간재고목록')
-                return output.getvalue()
-
-            # 표 상단 컨트롤 바 (조회 건수 + 엑셀 다운로드 버튼)
-            top_bar_col1, top_bar_col2 = st.columns([3, 1])
-            with top_bar_col1:
-                st.caption(f"📊 총 **{len(df_ordered):,}**건의 품목이 조회되었습니다.")
-            with top_bar_col2:
-                excel_bytes = convert_df_to_excel(df_ordered)
-                file_timestamp = datetime.now(pytz.timezone('Asia/Seoul')).strftime('%Y%m%d_%H%M%S')
-                st.download_button(
-                    label="📥 엑셀 다운로드 (.xlsx)",
-                    data=excel_bytes,
-                    file_name=f"재고조회_{file_timestamp}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
-                )
-            
-            st.caption("💡 **모바일 팁**: 표를 **좌우로 밀어서(가로 스크롤)** 숨겨진 전체 상세 열 정보를 편리하게 확인하실 수 있습니다.")
+            # 최종 데이터 프레임 표출
             st.dataframe(df_ordered, use_container_width=True, hide_index=True)
 
         with tab2:
-            st.info("💬 현재 이 메뉴는 개발 중입니다. 빠른 시일 내에 찾아뵙겠습니다!")
+            st.subheader("🔄 대원, ERP 재고 비교 리스트")
+            st.caption("💡 대원재고와 ERP 재고수량을 분석하여 '대원만 있음(대원)', 'ERP만 있음(ERP)', '둘다 있음(정상)' 등으로 분류해 드립니다.")
+            
+            # 비교용 데이터 복사
+            df_compare = df_inventory.copy()
+            
+            # 실제 존재할 수 있는 핵심 컬럼 사전 확보
+            for col in ["대원_현재재고", "ERP_재고수량"]:
+                if col not in df_compare.columns:
+                    df_compare[col] = 0
+            
+            # 구분 열(대원, ERP, 정상) 연산 함수 정의
+            def calc_comparison_status(row):
+                try:
+                    d_val = str(row.get("대원_현재재고", "0")).replace(",", "").strip()
+                    d_num = float(d_val) if d_val not in ["", "nan", "None"] else 0.0
+                except ValueError:
+                    d_num = 0.0
+                    
+                try:
+                    e_val = str(row.get("ERP_재고수량", "0")).replace(",", "").strip()
+                    e_num = float(e_val) if e_val not in ["", "nan", "None"] else 0.0
+                except ValueError:
+                    e_num = 0.0
+                
+                # 구분 분석
+                if d_num > 0 and e_num > 0:
+                    return "정상"
+                elif d_num > 0:
+                    return "대원"
+                elif e_num > 0:
+                    return "ERP"
+                else:
+                    return "재고 없음"
+            
+            df_compare["구분"] = df_compare.apply(calc_comparison_status, axis=1)
+            
+            # 구분 필터링 추가
+            status_filter = st.multiselect("구분 필터링", ["정상", "대원", "ERP", "재고 없음"], default=["정상", "대원", "ERP"])
+            if status_filter:
+                df_compare = df_compare[df_compare["구분"].isin(status_filter)]
+                
+            # '순번' 컬럼과 주요 대원 및 ERP 비교용 컬럼들을 전면 배치하여 렌더링
+            compare_fixed_cols = [
+                "대원_업체상품코드", "대원_상품명", "대원_현재재고", "ERP_재고수량", "ERP_품명"
+            ]
+            for col in compare_fixed_cols:
+                if col not in df_compare.columns:
+                    df_compare[col] = ""
+                    
+            other_compare_cols = [col for col in df_compare.columns if col not in compare_fixed_cols and col != "구분"]
+            
+            # '구분' 컬럼을 맨 앞('순번' 바로 뒤)에 배치
+            df_compare_ordered = df_compare[["구분"] + compare_fixed_cols + other_compare_cols].copy()
+            
+            # 입고단가 및 입고일(Invoice) 포맷팅 동일 적용
+            if "입고단가" in df_compare_ordered.columns:
+                def format_price(val):
+                    if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
+                        return ""
+                    try:
+                        num = float(str(val).replace(",", "").strip())
+                        return f"{int(num):,}"
+                    except ValueError:
+                        return val
+                df_compare_ordered["입고단가"] = df_compare_ordered["입고단가"].apply(format_price)
+                
+            if "입고일(Invoice)" in df_compare_ordered.columns:
+                def format_date(val):
+                    if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
+                        return ""
+                    try:
+                        dt_parsed = pd.to_datetime(val)
+                        return dt_parsed.strftime('%Y-%m-%d')
+                    except Exception:
+                        return str(val).split(" ")[0].strip()
+                df_compare_ordered["입고일(Invoice)"] = df_compare_ordered["입고일(Invoice)"].apply(format_date)
+            
+            df_compare_ordered = df_compare_ordered.reset_index(drop=True)
+            df_compare_ordered.insert(0, "순번", range(1, len(df_compare_ordered) + 1))
+            
+            st.dataframe(df_compare_ordered, use_container_width=True, hide_index=True)
+
+        # -------------------------------------------------------------------------
+        # 💬 [주석 처리 완료] 기존 AI 챗봇 관련 소스코드 주석화
+        # -------------------------------------------------------------------------
+        # with tab2:
+        #     st.subheader("💬 실재고 관련 궁금한 점을 편하게 질문하세요")
+        #     st.caption("💡 32G 메모리 재고, 거래처별 재고 등 실재고 수량을 자연어로 질의할 수 있습니다.")
+        #     
+        #     if "chat_messages" not in st.session_state:
+        #         st.session_state["chat_messages"] = []
+        #     for msg in st.session_state["chat_messages"]:
+        #         with st.chat_message(msg["role"]):
+        #             st.markdown(msg["content"])
+        #     
+        #     col_input, col_btn = st.columns((5, 1))
+        #     with col_input:
+        #         user_question = st.text_input(
+        #             "질문 입력",
+        #             placeholder="예: '32기가 메모리 재고 있어?', '하루제스트 재고 목록?'",
+        #             label_visibility="collapsed",
+        #             key="chat_input_text"
+        #         )
+        #     with col_btn:
+        #         ask_clicked = st.button("질문하기", use_container_width=True, type="primary")
+        #     
+        #     if ask_clicked and user_question.strip():
+        #         st.session_state["chat_messages"].append({"role": "user", "content": user_question})
+        #         with st.chat_message("user"):
+        #             st.markdown(user_question)
+        #             
+        #         with st.chat_message("assistant"):
+        #             if not CLEAN_API_KEY or CLEAN_API_KEY.startswith("AIzaSy...") or len(CLEAN_API_KEY) < 20:
+        #                 warn_msg = "⚠️ 챗봇 기능 활성화를 위해 Streamlit Secrets에 올바른 Gemini API Key를 등록해 주세요."
+        #                 st.warning(warn_msg)
+        #                 st.session_state["chat_messages"].append({"role": "assistant", "content": warn_msg})
+        #             else:
+        #                 status_placeholder = st.empty()
+        #                 status_placeholder.info("🔍 실재고 데이터를 검색하고 있습니다...")
+        #                 
+        #                 try:
+        #                     ai_context_cols = [c for c in df_inventory.columns if c not in ["_sort_weight", "_cat1", "_cat2", "_cat3"]]
+        #                     search_keywords = [w.strip().lower() for w in user_question.split() if len(w.strip()) >= 2]
+        #                     matched_df = df_inventory.copy()
+        #                     
+        #                     if search_keywords:
+        #                         mask = pd.Series(False, index=matched_df.index)
+        #                         for kw in search_keywords:
+        #                             for col in ai_context_cols:
+        #                                 mask = mask | matched_df[col].astype(str).str.contains(kw, case=False, na=False)
+        #                         filtered_df = matched_df[mask]
+        #                         sample_df = filtered_df.head(30) if len(filtered_df) > 0 else matched_df.head(30)
+        #                     else:
+        #                         sample_df = matched_df.head(30)
+        #                         
+        #                     context_csv = sample_df[ai_context_cols].to_csv(index=False)
+        #                     
+        #                     prompt = f"""너는 실시간 재고 관리 시스템의 오더 검증 전문가야.
+        # 아래 제공된 실재고 데이터(CSV)만을 기반으로 사실에 입각하여 답변해.
+        # 질문과 관련된 품목의 [품명], [규격/적요], [대원_실재고수량], [창고_실재고수량], [공급가액] 정보를 깔끔한 표(Markdown Table) 형식으로 정리해줘.
+        # 절대 없는 수량이나 품목을 지어내지 말고, 데이터에 없으면 '해당 조건에 맞는 실재고가 확인되지 않습니다'라고 명확히 안내해.
+        # [업데이트 일시]: {update_datetime}
+        # 
+        # [창고 연동 실재고 데이터]
+        # {context_csv}
+        # 
+        # [질문]
+        # {user_question}"""
+        #                     api_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key={CLEAN_API_KEY}"
+        #                     headers = {"Content-Type": "application/json"}
+        #                     payload = {
+        #                         "contents": [
+        #                             {"parts": [{"text": prompt}]}
+        #                         ]
+        #                     }
+        #                     resp = requests.post(api_url, headers=headers, json=payload, timeout=10)
+        #                     status_placeholder.empty()
+        #                     if resp.status_code == 200:
+        #                         resp_data = resp.json()
+        #                         candidates = resp_data.get("candidates", [])
+        #                         if candidates and "content" in candidates[0]:
+        #                             parts = candidates[0]["content"].get("parts", [])
+        #                             answer_text = parts[0].get("text", "⚠️ 생성된 답변 내용이 비어 있습니다.")
+        #                         else:
+        #                             answer_text = "⚠️ 조건에 일치하는 재고 품목을 찾을 수 없습니다."
+        #                             
+        #                         st.markdown(answer_text)
+        #                         st.session_state["chat_messages"].append({"role": "assistant", "content": answer_text})
+        #                     elif resp.status_code == 429:
+        #                         err_msg = "⚠️ 현재 구글 API 하루 무료 사용 한도(20회)를 모두 소진했습니다. 잠시 후 시도하거나 새 키를 등록해 주세요."
+        #                         st.warning(err_msg)
+        #                         st.session_state["chat_messages"].append({"role": "assistant", "content": err_msg})
+        #                     else:
+        #                         err_json = resp.text
+        #                         err_msg = f"❌ API 응답 오류 (상태코드 {resp.status_code}): {err_json}"
+        #                         st.error(err_msg)
+        #                         st.session_state["chat_messages"].append({"role": "assistant", "content": err_msg})
+        #                         
+        #                 except requests.exceptions.Timeout:
+        #                     status_placeholder.empty()
+        #                     err_msg = "⚠️ 구글 서버 응답 시간(10초)이 초과되었습니다. 다시 한 번 질문하기를 눌러주세요."
+        #                     st.warning(err_msg)
+        #                     st.session_state["chat_messages"].append({"role": "assistant", "content": err_msg})
+        #                 except Exception as e:
+        #                     status_placeholder.empty()
+        #                     err_msg = f"❌ AI 호출 중 오류 발생: {e}"
+        #                     st.error(err_msg)
+        #                     st.session_state["chat_messages"].append({"role": "assistant", "content": err_msg})

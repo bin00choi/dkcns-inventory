@@ -1,4 +1,4 @@
-import streamlit st
+import streamlit as st
 import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
@@ -325,7 +325,6 @@ if check_password():
             # -------------------------------------------------------------------------
             # 💲 데이터 정밀 포맷팅 (입고단가 콤마 추가, 입고일(Invoice) yyyy-mm-dd 강제)
             # -------------------------------------------------------------------------
-            # 입고단가 콤마(,) 포맷팅 함수
             def format_price(val):
                 if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
                     return ""
@@ -335,7 +334,6 @@ if check_password():
                 except ValueError:
                     return val
 
-            # 입고일 YYYY-MM-DD 형식 포맷팅 함수
             def format_date(val):
                 if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
                     return ""
@@ -440,10 +438,3 @@ if check_password():
             df_compare_ordered.insert(0, "순번", range(1, len(df_compare_ordered) + 1))
             
             st.dataframe(df_compare_ordered, use_container_width=True, hide_index=True)
-
-        # -------------------------------------------------------------------------
-        # 💬 [주석 처리 완료] 기존 AI 챗봇 관련 소스코드 주석화
-        # -------------------------------------------------------------------------
-        # with tab2:
-        #     st.subheader("💬 실재고 관련 궁금한 점을 편하게 질문하세요")
-        #     ...

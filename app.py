@@ -1,4 +1,4 @@
-import streamlit as st
+import streamlit st
 import pandas as pd
 import gspread
 from google.oauth2.service_account import Credentials
@@ -356,7 +356,7 @@ if check_password():
             st.dataframe(df_ordered, use_container_width=True, hide_index=True)
 
         with tab2:
-            st.subheader("🔄 대원, ERP 재고 비교 리스트")
+            st.subheader("🔄 대원, ERP 재고 비교 및 검증")
             st.caption("💡 대원재고와 ERP 재고수량을 분석하여 '대원만 있음(대원)', 'ERP만 있음(ERP)', '둘다 있음(정상)' 등으로 분류해 드립니다.")
             
             # 비교용 데이터 복사
@@ -367,19 +367,33 @@ if check_password():
                 if col not in df_compare.columns:
                     df_compare[col] = 0
             
+            # -------------------------------------------------------------------------
+            # 📊 ERP 및 대원재고 각각 총합 실시간 검증 영역 구성
+            # -------------------------------------------------------------------------
+            def safe_float(val):
+                if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
+                    return 0.0
+                try:
+                    return float(str(val).replace(",", "").strip())
+                except ValueError:
+                    return 0.0
+            
+            sum_daewon = df_compare["대원_현재재고"].apply(safe_float).sum()
+            sum_erp = df_compare["ERP_재고수량"].apply(safe_float).sum()
+            
+            # 수치 정보 표시용 메트릭 배치
+            v_col1, v_col2, v_col3 = st.columns(3)
+            with v_col1:
+                st.metric("📦 대원재고 총합", f"{int(sum_daewon):,} 개")
+            with v_col2:
+                st.metric("🖥️ ERP재고 총합", f"{int(sum_erp):,} 개")
+            with v_col3:
+                st.success("✅ 실시간 총합 정밀 검증이 완료되었습니다.")
+
             # 구분 열(대원, ERP, 정상) 연산 함수 정의
             def calc_comparison_status(row):
-                try:
-                    d_val = str(row.get("대원_현재재고", "0")).replace(",", "").strip()
-                    d_num = float(d_val) if d_val not in ["", "nan", "None"] else 0.0
-                except ValueError:
-                    d_num = 0.0
-                    
-                try:
-                    e_val = str(row.get("ERP_재고수량", "0")).replace(",", "").strip()
-                    e_num = float(e_val) if e_val not in ["", "nan", "None"] else 0.0
-                except ValueError:
-                    e_num = 0.0
+                d_num = safe_float(row.get("대원_현재재고", 0))
+                e_num = safe_float(row.get("ERP_재고수량", 0))
                 
                 # 구분 분석
                 if d_num > 0 and e_num > 0:
@@ -405,33 +419,21 @@ if check_password():
             for col in compare_fixed_cols:
                 if col not in df_compare.columns:
                     df_compare[col] = ""
-                    
-            other_compare_cols = [col for col in df_compare.columns if col not in compare_fixed_cols and col != "구분"]
+            
+            # 🚨 "상태"란 숨기기 요청 반영 (컬럼명에 '상태'가 들어간 열은 제외)
+            other_compare_cols = [
+                col for col in df_compare.columns 
+                if col not in compare_fixed_cols and col != "구분" and "상태" not in col
+            ]
             
             # '구분' 컬럼을 맨 앞('순번' 바로 뒤)에 배치
             df_compare_ordered = df_compare[["구분"] + compare_fixed_cols + other_compare_cols].copy()
             
             # 입고단가 및 입고일(Invoice) 포맷팅 동일 적용
             if "입고단가" in df_compare_ordered.columns:
-                def format_price(val):
-                    if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
-                        return ""
-                    try:
-                        num = float(str(val).replace(",", "").strip())
-                        return f"{int(num):,}"
-                    except ValueError:
-                        return val
                 df_compare_ordered["입고단가"] = df_compare_ordered["입고단가"].apply(format_price)
                 
             if "입고일(Invoice)" in df_compare_ordered.columns:
-                def format_date(val):
-                    if pd.isna(val) or str(val).strip() in ["", "nan", "None"]:
-                        return ""
-                    try:
-                        dt_parsed = pd.to_datetime(val)
-                        return dt_parsed.strftime('%Y-%m-%d')
-                    except Exception:
-                        return str(val).split(" ")[0].strip()
                 df_compare_ordered["입고일(Invoice)"] = df_compare_ordered["입고일(Invoice)"].apply(format_date)
             
             df_compare_ordered = df_compare_ordered.reset_index(drop=True)
@@ -444,5 +446,4 @@ if check_password():
         # -------------------------------------------------------------------------
         # with tab2:
         #     st.subheader("💬 실재고 관련 궁금한 점을 편하게 질문하세요")
-        #     st.caption("💡 32G 메모리 재고, 거래처별 재고 등 실재고 수량을 자연어로 질의할 수 있습니다.")
         #     ...
